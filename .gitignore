@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Local telemetry & synced benchmark data
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+
+# Secrets / local env
+.env
+.env.*
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
