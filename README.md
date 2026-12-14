@@ -93,10 +93,10 @@ python3 -m venv .venv
 ```
 
 By default, the dashboard scans:
-- `Jarvis/logs/daily_20_runs`
+- `OpenFriday/logs/daily_20_runs` (located via `OPENFRIDAY_DIR` in `.env` / environment, sibling `../OpenFriday`, or `~/OpenFriday`)
 - `~/.friday/runs`
 
-You can also add or edit directories directly in the sidebar.
+Copy `.env.example` to `.env` to override `OPENFRIDAY_DIR` or `FRIDAY_METRICS_DIRS`, or add/edit directories directly in the sidebar.
 
 ### Notes
 

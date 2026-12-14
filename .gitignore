@@ -17,6 +17,7 @@ data/
 # Secrets / local env
 .env
 .env.*
+!.env.example
 
 # OS / Editor
 .DS_Store

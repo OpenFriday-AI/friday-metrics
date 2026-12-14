@@ -169,7 +169,7 @@ def test_ingest_conversation_scrubs_base64_and_secrets(client: TestClient) -> No
         ],
         "trajectory": [{"step": 1, "tool": "screenshot", "img": data_uri}],
         "rating": 5,
-        "feedback": "Great job on /Users/neithan/project!",
+        "feedback": "Great job on /Users/alice/project!",
     }
     resp = client.post("/v1/ingest/conversation", json=payload)
     assert resp.status_code == 201
@@ -184,7 +184,7 @@ def test_ingest_conversation_scrubs_base64_and_secrets(client: TestClient) -> No
     raw = json.dumps(rows[0])
     assert big_b64 not in raw
     assert "ghp_1234567890abcdefghij123456" not in raw
-    assert "neithan" not in raw
+    assert "alice" not in raw
     assert "<REDACTED_BASE64_BLOB>" in raw
 
 

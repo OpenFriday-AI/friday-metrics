@@ -16,12 +16,45 @@ import plotly.graph_objects as go
 import streamlit as st
 
 HERE = Path(__file__).resolve().parent
-_ENV_DIRS = os.environ.get("FRIDAY_METRICS_DIRS", "").strip()
+
+
+def _read_dotenv_var(key: str) -> Optional[str]:
+    env_path = HERE / ".env"
+    if not env_path.is_file():
+        return None
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() == key:
+            val = v.strip().strip('"').strip("'")
+            return val or None
+    return None
+
+
+def _resolve_openfriday_runs_dir() -> Path:
+    env_dir = os.environ.get("OPENFRIDAY_DIR") or _read_dotenv_var("OPENFRIDAY_DIR")
+    candidates: List[Path] = []
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser())
+    candidates.extend([
+        HERE.parent / "OpenFriday",
+        Path.home() / "OpenFriday",
+        HERE.parent / "Jarvis",
+    ])
+    for cand in candidates:
+        if cand.is_dir():
+            return cand.resolve() / "logs" / "daily_20_runs"
+    return HERE.parent / "OpenFriday" / "logs" / "daily_20_runs"
+
+
+_ENV_DIRS = (os.environ.get("FRIDAY_METRICS_DIRS") or _read_dotenv_var("FRIDAY_METRICS_DIRS") or "").strip()
 DEFAULT_RUNS_DIRS = (
-    [Path(p) for p in _ENV_DIRS.split(os.pathsep) if p.strip()]
+    [Path(p).expanduser() for p in _ENV_DIRS.split(os.pathsep) if p.strip()]
     if _ENV_DIRS
     else [
-        HERE.parent / "Jarvis" / "logs" / "daily_20_runs",
+        _resolve_openfriday_runs_dir(),
         Path.home() / ".friday" / "runs",
     ]
 )
