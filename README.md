@@ -2,23 +2,35 @@
 
 OpenFriday telemetry and analytics server, combining:
 
-1. **Phase 1 — Local Analytics Dashboard** (`app.py`, `pull_data.py`): Streamlit + DuckDB + Plotly dashboard over local `friday_harness` outputs (`metrics.json` and `trajectory.jsonl`).
-2. **Phase 2 — Production Telemetry Ingestion API** (`server.py`): FastAPI + Pydantic v2 + SQLite (WAL mode) service for receiving strictly opt-in crash reports, anonymous usage metrics, and sanitized conversation trajectories.
+1. **Phase 1 — Local Analytics Dashboard** (`app.py`, `pull_data.py`): Streamlit + DuckDB + Plotly dashboard over local `friday_harness` outputs (`metrics.json` and `trajectory.jsonl`) plus **Friday Mode & Schema v2** live telemetry panels.
+2. **Phase 2 & 3 — Production Telemetry Ingestion API & Flywheel (`v0.3.0`, Schema v2)** (`server.py`, `export_for_training.py`): FastAPI + Pydantic v2 + SQLite (WAL mode) service for receiving strictly opt-in crash reports, anonymous usage metrics (v1 + Schema v2 Friday Mode & Knowledge-Delegation metrics), and sanitized conversation trajectories, with anonymized training export into `friday-loop-train`.
 
 ---
 
-## Phase 2: Production Ingestion API (`server.py`)
+## Phase 2 & 3: Production Ingestion API (`server.py`, `v0.3.0` / Schema v2)
 
 ### Endpoints
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/health` | Public | Health check (`{"status": "ok", "version": "0.2.0", "db": "ready"}`) |
+| `GET` | `/health` | Public | Health check (`{"status": "ok", "version": "0.3.0", "schema_version": 2, "db": "ready"}`) |
 | `POST` | `/v1/ingest/crash` | Rate-limited (optional `INGEST_API_KEY`) | Ingest opt-in crash report (server-side scrubs user paths, emails, and API keys/tokens) |
-| `POST` | `/v1/ingest/usage` | Rate-limited (optional `INGEST_API_KEY`) | Ingest anonymous usage/run metrics |
+| `POST` | `/v1/ingest/usage` | Rate-limited (optional `INGEST_API_KEY`) | Ingest anonymous usage/run metrics (backward-compatible v0.2 + Schema v2 Friday Mode latency, runtime health, knowledge-delegation, GUI grounding, and recovery fields) |
 | `POST` | `/v1/ingest/conversation` | Rate-limited (optional `INGEST_API_KEY`) | Ingest opt-in sanitized conversation/trajectory (scrubs secrets & oversized base64 blobs) |
 | `GET` | `/v1/stats/summary` | `Authorization: Bearer <ADMIN_API_KEY>` | Summary counts, OS breakdown, top crash exception types, and usage pass rate |
+| `GET` | `/v1/stats/percentiles` | `Authorization: Bearer <ADMIN_API_KEY>` | p50 / p95 / p99 latency, runtime health, and knowledge-delegation / GUI agency aggregates (`?mode=friday_mode&tool_profile=core`) |
+| `GET` | `/v2/stats/friday-mode` | `Authorization: Bearer <ADMIN_API_KEY>` | Dedicated Schema v2 alias for Friday Mode & Knowledge-Delegation aggregates |
 | `GET` | `/v1/export/{kind}` | `Authorization: Bearer <ADMIN_API_KEY>` | Stream NDJSON (`application/x-ndjson`) for `kind` in `crashes`, `usage`, `conversations` (`?limit=1000`) |
+
+### Anonymized Training Export (`export_for_training.py`)
+
+Export verified opt-in trajectories (stripping all residual identifiers and scrubbing PII/base64) into `friday-loop-train` JSONL / Parquet format ready for `rust_dataprep`:
+
+```bash
+.venv/bin/python export_for_training.py \
+  --db data/telemetry.db \
+  --out-jsonl ../friday-loop-train/data/raw/telemetry_verified.jsonl
+```
 
 ### Environment Variables
 

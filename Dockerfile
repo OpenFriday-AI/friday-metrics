@@ -10,7 +10,7 @@ WORKDIR /app
 COPY requirements-server.txt ./
 RUN pip install --no-cache-dir -r requirements-server.txt
 
-COPY server.py ./
+COPY server.py export_for_training.py ./
 
 RUN groupadd --system friday && \
     useradd --system --gid friday --create-home friday && \

@@ -1,8 +1,9 @@
 """
-OpenFriday v0.2 — Phase 2 Production Telemetry Ingestion API.
+OpenFriday v0.3 — Phase 3 Production Telemetry Ingestion API (Schema v2).
 
 FastAPI + Pydantic v2 + SQLite (WAL mode) service for receiving strictly opt-in
-crash reports, anonymous usage metrics, and sanitized conversation trajectories.
+crash reports, anonymous usage metrics (v1 + Schema v2 Friday Mode & Knowledge
+Delegation metrics), and sanitized conversation trajectories.
 Client IP addresses are used only for in-memory rate limiting and are never
 persisted to disk.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
 import re
 import sqlite3
@@ -25,10 +27,70 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, sta
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
+SCHEMA_VERSION = 2
 DEFAULT_DB_PATH = "data/telemetry.db"
 DEFAULT_RATE_LIMIT_PER_MIN = 60
 DEFAULT_MAX_BODY_BYTES = 512 * 1024  # 512 KB
+
+USAGE_V2_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("schema_version", "INTEGER NOT NULL DEFAULT 1"),
+    ("capture_to_event_ms", "REAL"),
+    ("event_to_inference_ms", "REAL"),
+    ("prefill_ms", "REAL"),
+    ("end_of_speech_to_first_audio_ms", "REAL"),
+    ("action_to_verified_state_ms", "REAL"),
+    ("barge_in_cancel_ms", "REAL"),
+    ("queue_depth", "INTEGER"),
+    ("dropped_frames", "INTEGER"),
+    ("ram_mb", "REAL"),
+    ("vram_mb", "REAL"),
+    ("mode", "TEXT"),
+    ("autonomy_mode", "TEXT"),
+    ("loop_depth_used", "INTEGER"),
+    ("knowledge_delegation_rate", "REAL"),
+    ("abstention_count", "INTEGER"),
+    ("gui_grounding_accuracy", "REAL"),
+    ("recovery_success_rate", "REAL"),
+    ("stale_frame_rejections", "INTEGER"),
+    ("barge_in_count", "INTEGER"),
+    ("tool_profile", "TEXT"),
+)
+
+CONVERSATION_V2_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("schema_version", "INTEGER NOT NULL DEFAULT 1"),
+    ("verified", "INTEGER"),
+    ("task_category", "TEXT NOT NULL DEFAULT ''"),
+    ("tool_profile", "TEXT NOT NULL DEFAULT ''"),
+    ("mode", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def _compute_percentiles(values: list[float]) -> dict[str, Any]:
+    """Compute count, mean, p50, p95, and p99 using linear interpolation."""
+    clean = sorted(float(v) for v in values if v is not None and math.isfinite(float(v)))
+    n = len(clean)
+    if n == 0:
+        return {"count": 0, "mean": None, "p50": None, "p95": None, "p99": None}
+
+    def _pct(p: float) -> float:
+        if n == 1:
+            return round(clean[0], 3)
+        rank = (p / 100.0) * (n - 1)
+        lo = int(math.floor(rank))
+        hi = int(math.ceil(rank))
+        if lo == hi:
+            return round(clean[lo], 3)
+        frac = rank - lo
+        return round(clean[lo] + frac * (clean[hi] - clean[lo]), 3)
+
+    return {
+        "count": n,
+        "mean": round(sum(clean) / n, 3),
+        "p50": _pct(50.0),
+        "p95": _pct(95.0),
+        "p99": _pct(99.0),
+    }
 
 # ---------------------------------------------------------------------------
 # Server-side scrubbing (defense-in-depth; client also scrubs before sending)
@@ -229,6 +291,32 @@ class TelemetryStore:
                 CREATE INDEX IF NOT EXISTS idx_conversations_received_at ON conversations(received_at);
                 """
             )
+            self._migrate_v2_columns(conn)
+
+    def _migrate_v2_columns(self, conn: sqlite3.Connection) -> None:
+        """Non-destructive Schema v2 migration using ALTER TABLE ADD COLUMN."""
+        usage_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()
+        }
+        for col_name, col_def in USAGE_V2_COLUMNS:
+            if col_name not in usage_cols:
+                conn.execute(f"ALTER TABLE usage_events ADD COLUMN {col_name} {col_def}")
+
+        conv_cols = {
+            row["name"] for row in conn.execute("PRAGMA table_info(conversations)").fetchall()
+        }
+        for col_name, col_def in CONVERSATION_V2_COLUMNS:
+            if col_name not in conv_cols:
+                conn.execute(f"ALTER TABLE conversations ADD COLUMN {col_name} {col_def}")
+
+        conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_usage_mode ON usage_events(mode);
+            CREATE INDEX IF NOT EXISTS idx_usage_tool_profile ON usage_events(tool_profile);
+            CREATE INDEX IF NOT EXISTS idx_usage_schema_version ON usage_events(schema_version);
+            CREATE INDEX IF NOT EXISTS idx_conversations_verified ON conversations(verified);
+            """
+        )
 
     def health_check(self) -> bool:
         with self._connect() as conn:
@@ -271,8 +359,19 @@ class TelemetryStore:
                 INSERT INTO usage_events (
                     received_at, install_id, app_version, os_name, os_version,
                     task_category, success, duration_ms, failure_reason,
-                    total_tokens, decode_tps, model_name, payload_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    total_tokens, decode_tps, model_name, payload_json,
+                    schema_version, capture_to_event_ms, event_to_inference_ms,
+                    prefill_ms, end_of_speech_to_first_audio_ms,
+                    action_to_verified_state_ms, barge_in_cancel_ms,
+                    queue_depth, dropped_frames, ram_mb, vram_mb,
+                    mode, autonomy_mode, loop_depth_used,
+                    knowledge_delegation_rate, abstention_count,
+                    gui_grounding_accuracy, recovery_success_rate,
+                    stale_frame_rejections, barge_in_count, tool_profile
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
                 """,
                 (
                     received_at,
@@ -288,6 +387,27 @@ class TelemetryStore:
                     record["decode_tps"],
                     record["model_name"],
                     payload_json,
+                    int(record.get("schema_version") or 1),
+                    record.get("capture_to_event_ms"),
+                    record.get("event_to_inference_ms"),
+                    record.get("prefill_ms"),
+                    record.get("end_of_speech_to_first_audio_ms"),
+                    record.get("action_to_verified_state_ms"),
+                    record.get("barge_in_cancel_ms"),
+                    record.get("queue_depth"),
+                    record.get("dropped_frames"),
+                    record.get("ram_mb"),
+                    record.get("vram_mb"),
+                    record.get("mode"),
+                    record.get("autonomy_mode"),
+                    record.get("loop_depth_used"),
+                    record.get("knowledge_delegation_rate"),
+                    record.get("abstention_count"),
+                    record.get("gui_grounding_accuracy"),
+                    record.get("recovery_success_rate"),
+                    record.get("stale_frame_rejections"),
+                    record.get("barge_in_count"),
+                    record.get("tool_profile"),
                 ),
             )
             return int(cur.lastrowid)
@@ -295,13 +415,16 @@ class TelemetryStore:
     def insert_conversation(self, record: dict[str, Any]) -> int:
         received_at = datetime.now(timezone.utc).isoformat()
         payload_json = json.dumps(record, ensure_ascii=False)
+        verified_raw = record.get("verified")
+        verified_int = None if verified_raw is None else (1 if verified_raw else 0)
         with self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO conversations (
                     received_at, install_id, app_version, os_name, os_version,
-                    session_id, rating, feedback, message_count, payload_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    session_id, rating, feedback, message_count, payload_json,
+                    schema_version, verified, task_category, tool_profile, mode
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     received_at,
@@ -314,6 +437,11 @@ class TelemetryStore:
                     record["feedback"],
                     len(record.get("messages", [])),
                     payload_json,
+                    int(record.get("schema_version") or 1),
+                    verified_int,
+                    str(record.get("task_category") or ""),
+                    str(record.get("tool_profile") or ""),
+                    str(record.get("mode") or ""),
                 ),
             )
             return int(cur.lastrowid)
@@ -362,6 +490,7 @@ class TelemetryStore:
                 pass_rate = None
 
         return {
+            "schema_version": SCHEMA_VERSION,
             "counts": {
                 "crashes": int(crashes_count),
                 "usage_events": int(usage_count),
@@ -370,6 +499,146 @@ class TelemetryStore:
             "os_breakdown": os_breakdown,
             "top_crash_types": top_crash_types,
             "pass_rate": pass_rate,
+        }
+
+    def get_v2_metrics(
+        self,
+        *,
+        mode: Optional[str] = None,
+        tool_profile: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Compute p50/p95/p99 latency, runtime health, and agency aggregates."""
+        where_clauses: list[str] = []
+        params: list[Any] = []
+        if mode:
+            where_clauses.append("mode = ?")
+            params.append(mode)
+        if tool_profile:
+            where_clauses.append("tool_profile = ?")
+            params.append(tool_profile)
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    schema_version, success, duration_ms,
+                    capture_to_event_ms, event_to_inference_ms, prefill_ms,
+                    end_of_speech_to_first_audio_ms, action_to_verified_state_ms,
+                    barge_in_cancel_ms, queue_depth, dropped_frames, ram_mb, vram_mb,
+                    mode, autonomy_mode, loop_depth_used,
+                    knowledge_delegation_rate, abstention_count,
+                    gui_grounding_accuracy, recovery_success_rate,
+                    stale_frame_rejections, barge_in_count, tool_profile
+                FROM usage_events
+                {where_sql}
+                """,
+                params,
+            ).fetchall()
+
+        latency_fields = (
+            "duration_ms",
+            "capture_to_event_ms",
+            "event_to_inference_ms",
+            "prefill_ms",
+            "end_of_speech_to_first_audio_ms",
+            "action_to_verified_state_ms",
+            "barge_in_cancel_ms",
+        )
+        latency: dict[str, Any] = {}
+        for field_name in latency_fields:
+            vals = [float(r[field_name]) for r in rows if r[field_name] is not None]
+            latency[field_name] = _compute_percentiles(vals)
+
+        queue_vals = [float(r["queue_depth"]) for r in rows if r["queue_depth"] is not None]
+        ram_vals = [float(r["ram_mb"]) for r in rows if r["ram_mb"] is not None]
+        vram_vals = [float(r["vram_mb"]) for r in rows if r["vram_mb"] is not None]
+        dropped_total = sum(int(r["dropped_frames"]) for r in rows if r["dropped_frames"] is not None)
+
+        mode_breakdown: dict[str, int] = {}
+        autonomy_breakdown: dict[str, int] = {}
+        loop_depth_breakdown: dict[str, int] = {}
+        tool_profile_breakdown: dict[str, int] = {}
+
+        for r in rows:
+            if r["mode"]:
+                mode_breakdown[r["mode"]] = mode_breakdown.get(r["mode"], 0) + 1
+            if r["autonomy_mode"]:
+                autonomy_breakdown[r["autonomy_mode"]] = (
+                    autonomy_breakdown.get(r["autonomy_mode"], 0) + 1
+                )
+            if r["loop_depth_used"] is not None:
+                k = f"T={int(r['loop_depth_used'])}"
+                loop_depth_breakdown[k] = loop_depth_breakdown.get(k, 0) + 1
+            if r["tool_profile"]:
+                tool_profile_breakdown[r["tool_profile"]] = (
+                    tool_profile_breakdown.get(r["tool_profile"], 0) + 1
+                )
+
+        kd_vals = [
+            float(r["knowledge_delegation_rate"])
+            for r in rows
+            if r["knowledge_delegation_rate"] is not None
+        ]
+        gui_vals = [
+            float(r["gui_grounding_accuracy"])
+            for r in rows
+            if r["gui_grounding_accuracy"] is not None
+        ]
+        rec_vals = [
+            float(r["recovery_success_rate"])
+            for r in rows
+            if r["recovery_success_rate"] is not None
+        ]
+        abstention_total = sum(
+            int(r["abstention_count"]) for r in rows if r["abstention_count"] is not None
+        )
+        abstention_events = sum(
+            1 for r in rows if r["abstention_count"] is not None and int(r["abstention_count"]) > 0
+        )
+        kd_events = sum(
+            1
+            for r in rows
+            if r["knowledge_delegation_rate"] is not None or r["abstention_count"] is not None
+        )
+        offline_abstention_rate = (
+            round(abstention_events / kd_events, 4) if kd_events > 0 else None
+        )
+        stale_frame_total = sum(
+            int(r["stale_frame_rejections"])
+            for r in rows
+            if r["stale_frame_rejections"] is not None
+        )
+        barge_in_total = sum(
+            int(r["barge_in_count"]) for r in rows if r["barge_in_count"] is not None
+        )
+        v2_count = sum(1 for r in rows if int(r["schema_version"] or 1) >= 2)
+
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "filters": {"mode": mode, "tool_profile": tool_profile},
+            "sample_count": len(rows),
+            "v2_sample_count": v2_count,
+            "latency_ms": latency,
+            "runtime_health": {
+                "queue_depth": _compute_percentiles(queue_vals),
+                "dropped_frames_total": dropped_total,
+                "ram_mb": _compute_percentiles(ram_vals),
+                "vram_mb": _compute_percentiles(vram_vals),
+                "mode_breakdown": mode_breakdown,
+                "autonomy_mode_breakdown": autonomy_breakdown,
+                "loop_depth_breakdown": loop_depth_breakdown,
+                "tool_profile_breakdown": tool_profile_breakdown,
+            },
+            "quality_and_agency": {
+                "knowledge_delegation_rate": _compute_percentiles(kd_vals),
+                "abstention_count_total": abstention_total,
+                "offline_abstention_rate": offline_abstention_rate,
+                "gui_grounding_accuracy": _compute_percentiles(gui_vals),
+                "recovery_success_rate": _compute_percentiles(rec_vals),
+                "stale_frame_rejections_total": stale_frame_total,
+                "barge_in_count_total": barge_in_total,
+            },
         }
 
     def iter_export(self, kind: str, limit: int = 1000) -> Iterator[dict[str, Any]]:
@@ -424,6 +693,29 @@ class UsageEvent(BaseModel):
     model_name: str = Field(default="", max_length=128)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    # Schema v2 (Friday Mode & Knowledge Delegation — optional for v0.2 compatibility)
+    schema_version: int = Field(default=1, ge=1, le=10)
+    capture_to_event_ms: Optional[float] = Field(default=None, ge=0)
+    event_to_inference_ms: Optional[float] = Field(default=None, ge=0)
+    prefill_ms: Optional[float] = Field(default=None, ge=0)
+    end_of_speech_to_first_audio_ms: Optional[float] = Field(default=None, ge=0)
+    action_to_verified_state_ms: Optional[float] = Field(default=None, ge=0)
+    barge_in_cancel_ms: Optional[float] = Field(default=None, ge=0)
+    queue_depth: Optional[int] = Field(default=None, ge=0)
+    dropped_frames: Optional[int] = Field(default=None, ge=0)
+    ram_mb: Optional[float] = Field(default=None, ge=0)
+    vram_mb: Optional[float] = Field(default=None, ge=0)
+    mode: Optional[str] = Field(default=None, max_length=32)
+    autonomy_mode: Optional[str] = Field(default=None, max_length=32)
+    loop_depth_used: Optional[int] = Field(default=None, ge=1, le=8)
+    knowledge_delegation_rate: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    abstention_count: Optional[int] = Field(default=None, ge=0)
+    gui_grounding_accuracy: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    recovery_success_rate: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    stale_frame_rejections: Optional[int] = Field(default=None, ge=0)
+    barge_in_count: Optional[int] = Field(default=None, ge=0)
+    tool_profile: Optional[str] = Field(default=None, max_length=32)
+
 
 class ConversationReport(BaseModel):
     install_id: str = Field(..., min_length=1, max_length=128)
@@ -435,6 +727,11 @@ class ConversationReport(BaseModel):
     trajectory: list[dict[str, Any]] = Field(default_factory=list)
     rating: Optional[int] = Field(default=None, ge=1, le=5)
     feedback: str = Field(default="", max_length=4096)
+    schema_version: int = Field(default=1, ge=1, le=10)
+    verified: Optional[bool] = None
+    task_category: str = Field(default="", max_length=128)
+    tool_profile: str = Field(default="", max_length=32)
+    mode: str = Field(default="", max_length=32)
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +868,7 @@ def create_app(
                 )
 
     @app.get("/health")
-    def health() -> dict[str, str]:
+    def health() -> dict[str, Any]:
         try:
             ready = store.health_check()
         except sqlite3.Error as exc:
@@ -584,7 +881,12 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Database not ready",
             )
-        return {"status": "ok", "version": APP_VERSION, "db": "ready"}
+        return {
+            "status": "ok",
+            "version": APP_VERSION,
+            "schema_version": SCHEMA_VERSION,
+            "db": "ready",
+        }
 
     @app.post(
         "/v1/ingest/crash",
@@ -619,6 +921,14 @@ def create_app(
     @app.get("/v1/stats/summary", dependencies=[Depends(require_admin)])
     def stats_summary() -> dict[str, Any]:
         return store.get_summary()
+
+    @app.get("/v1/stats/percentiles", dependencies=[Depends(require_admin)])
+    @app.get("/v2/stats/friday-mode", dependencies=[Depends(require_admin)])
+    def stats_percentiles(
+        mode: Optional[str] = Query(default=None, max_length=32),
+        tool_profile: Optional[str] = Query(default=None, max_length=32),
+    ) -> dict[str, Any]:
+        return store.get_v2_metrics(mode=mode, tool_profile=tool_profile)
 
     @app.get("/v1/export/{kind}", dependencies=[Depends(require_admin)])
     def export_ndjson(

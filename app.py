@@ -534,10 +534,11 @@ def main() -> None:
     _render_kpi_card(k12, "Total Runtime & Rounds", runtime_str, f"{sum_rounds:,} total rounds", PALETTE["slate"])
 
     st.write("")
-    tab_overview, tab_compare, tab_chats = st.tabs([
+    tab_overview, tab_compare, tab_chats, tab_v2 = st.tabs([
         "Overview & Breakdowns",
         "Before / After Comparison",
         "Runs & Chat History",
+        "Friday Mode & Schema v2",
     ])
 
     plot_cfg = {"displayModeBar": False}
@@ -1085,6 +1086,139 @@ def main() -> None:
                                         st.code(text, language="text")
                                 else:
                                     st.markdown(f"```text\n{text}\n```")
+
+    with tab_v2:
+        st.subheader("Friday Mode (Detached Live Mode) & Knowledge-Delegation Telemetry (Schema v2)")
+        db_candidate = Path(os.environ.get("TELEMETRY_DB_PATH", str(HERE / "data" / "telemetry.db")))
+        if not db_candidate.is_file():
+            st.info(
+                f"No SQLite telemetry database found at `{db_candidate}`. "
+                "Start the FastAPI ingestion server (`uvicorn server:app`) and opt in from OpenFriday v0.3+ to populate Schema v2 telemetry."
+            )
+        else:
+            from server import TelemetryStore
+
+            v2_store = TelemetryStore(db_candidate)
+            col_f1, col_f2 = st.columns(2)
+            with col_f1:
+                mode_opt = st.selectbox("UI Mode", ["All", "friday_mode", "docked"], key="v2_mode_filter")
+            with col_f2:
+                prof_opt = st.selectbox("Tool Profile", ["All", "core", "legacy"], key="v2_prof_filter")
+
+            v2 = v2_store.get_v2_metrics(
+                mode=None if mode_opt == "All" else mode_opt,
+                tool_profile=None if prof_opt == "All" else prof_opt,
+            )
+            lat = v2["latency_ms"]
+            qa = v2["quality_and_agency"]
+            health = v2["runtime_health"]
+
+            def _fmt_ms(stats: Dict[str, Any]) -> str:
+                return f"{stats['p50']:.1f} ms" if stats.get("p50") is not None else "—"
+
+            def _fmt_sub_ms(stats: Dict[str, Any]) -> str:
+                if stats.get("count", 0) == 0:
+                    return "no samples"
+                return f"p95: {stats['p95']:.1f} ms | p99: {stats['p99']:.1f} ms (n={stats['count']})"
+
+            def _fmt_pct(val: Optional[float]) -> str:
+                return f"{val * 100.0:.1f}%" if val is not None else "—"
+
+            # Row 1: Friday Mode Latency KPIs
+            l1, l2, l3, l4 = st.columns(4)
+            _render_kpi_card(
+                l1,
+                "Barge-In Cancel (p50)",
+                _fmt_ms(lat["barge_in_cancel_ms"]),
+                _fmt_sub_ms(lat["barge_in_cancel_ms"]),
+                PALETTE["primary"],
+            )
+            _render_kpi_card(
+                l2,
+                "EOS -> First Audio (p50)",
+                _fmt_ms(lat["end_of_speech_to_first_audio_ms"]),
+                _fmt_sub_ms(lat["end_of_speech_to_first_audio_ms"]),
+                PALETTE["cyan"],
+            )
+            _render_kpi_card(
+                l3,
+                "Action -> Verified (p50)",
+                _fmt_ms(lat["action_to_verified_state_ms"]),
+                _fmt_sub_ms(lat["action_to_verified_state_ms"]),
+                PALETTE["violet"],
+            )
+            _render_kpi_card(
+                l4,
+                "Prefill Latency (p50)",
+                _fmt_ms(lat["prefill_ms"]),
+                _fmt_sub_ms(lat["prefill_ms"]),
+                PALETTE["emerald"],
+            )
+
+            st.write("")
+            # Row 2: Knowledge Delegation & GUI Grounding / Recovery KPIs
+            q1, q2, q3, q4 = st.columns(4)
+            _render_kpi_card(
+                q1,
+                "Knowledge Delegation Rate",
+                _fmt_pct(qa["knowledge_delegation_rate"].get("mean")),
+                f"offline abstention: {_fmt_pct(qa.get('offline_abstention_rate'))} ({qa['abstention_count_total']} total)",
+                PALETTE["cyan"],
+            )
+            _render_kpi_card(
+                q2,
+                "GUI Grounding Accuracy",
+                _fmt_pct(qa["gui_grounding_accuracy"].get("mean")),
+                f"stale-frame rejections: {qa['stale_frame_rejections_total']}",
+                PALETTE["violet"],
+            )
+            _render_kpi_card(
+                q3,
+                "Recovery Success Rate",
+                _fmt_pct(qa["recovery_success_rate"].get("mean")),
+                f"barge-in events: {qa['barge_in_count_total']}",
+                PALETTE["emerald"],
+            )
+            _render_kpi_card(
+                q4,
+                "Queue / Dropped Frames",
+                f"{health['dropped_frames_total']} dropped",
+                f"queue p95: {health['queue_depth'].get('p95') or 0:.1f} | samples: {v2['v2_sample_count']}/{v2['sample_count']}",
+                PALETTE["slate"],
+            )
+
+            # Latency Percentiles Bar Chart
+            lat_rows = []
+            for metric_key, label in [
+                ("barge_in_cancel_ms", "Barge-In Cancel"),
+                ("end_of_speech_to_first_audio_ms", "EOS -> First Audio"),
+                ("action_to_verified_state_ms", "Action -> Verified"),
+                ("prefill_ms", "Prefill"),
+                ("capture_to_event_ms", "Capture -> Event"),
+                ("event_to_inference_ms", "Event -> Inference"),
+            ]:
+                s = lat[metric_key]
+                if s["count"] > 0:
+                    lat_rows.extend([
+                        {"Metric": label, "Percentile": "p50", "ms": s["p50"]},
+                        {"Metric": label, "Percentile": "p95", "ms": s["p95"]},
+                        {"Metric": label, "Percentile": "p99", "ms": s["p99"]},
+                    ])
+            if lat_rows:
+                fig_lat = px.bar(
+                    pd.DataFrame(lat_rows),
+                    x="Metric",
+                    y="ms",
+                    color="Percentile",
+                    barmode="group",
+                    title="Friday Mode Latency Percentiles (ms)",
+                    color_discrete_map={
+                        "p50": PALETTE["emerald"],
+                        "p95": PALETTE["primary"],
+                        "p99": PALETTE["violet"],
+                    },
+                )
+                st.plotly_chart(_style_figure(fig_lat, theme, height=340), use_container_width=True, config=plot_cfg)
 
 
 if __name__ == "__main__":
