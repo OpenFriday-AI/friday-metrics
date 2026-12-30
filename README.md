@@ -112,4 +112,5 @@ Copy `.env.example` to `.env` to override `OPENFRIDAY_DIR` or `FRIDAY_METRICS_DI
 
 ### Notes
 
+* **Status (`v0.3.0`, 2026-12-29):** License updated to `MITNC-1.0`; `.venv/bin/pytest -q tests/` verified **`11 passed, 1 warning in 1.04s`**. Follow-up checks: live cloud deployment (`fly deploy` token) and verifying exported `telemetry_verified.jsonl` passes `friday-loop-train/scripts/data/build_stage3_shards.py` + `12-gram` / perceptual decontamination + PII scrubbing audit before entering Stage 3 SFT.
 * **Reasoning tokens = 0:** `llama-server`'s `/completion` endpoint does not report `reasoning_tokens` separately, and the harness pre-closes `<think></think>` on fast tool-use prompts—so `Reasoning` will show `0` unless thinking mode is enabled and emitted in `<think>...</think>` blocks.
