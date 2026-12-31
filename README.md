@@ -113,5 +113,5 @@ Copy `.env.example` to `.env` to override `OPENFRIDAY_DIR` or `FRIDAY_METRICS_DI
 ### Notes
 
 * **Verification:** Run `.venv/bin/python scripts/verify.py all` (runs doc-link & `FEATURE_MAP.md` checks, comment-ban audit, and `.venv/bin/pytest -q tests/`).
-* **Training Export Hygiene:** Any exported `telemetry_verified.jsonl` must pass `friday-loop-train`'s `rust_dataprep` 12-gram/perceptual decontamination, PII audit, and `scripts/verify.py dataset-audit --dataset-dir data/processed_v2` before entering `processed_v2` SFT.
+* **Training Export Hygiene:** Any exported `telemetry_verified.jsonl` must pass `friday-loop-train`'s `rust_dataprep` 12-gram/perceptual decontamination, PII audit, and `scripts/verify.py dataset-audit --dataset-dir data/processed_v1` before entering `Friday v1` (`data/processed_v1/`) SFT.
 * **Agent & Feature Docs:** [AGENTS.md](AGENTS.md) · [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md).

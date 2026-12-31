@@ -17,4 +17,4 @@
 ## Human Judgment & Privacy Taste
 1. **Zero PII Retention:** Reject or scrub raw secrets, usernames, local paths, emails, and oversized base64 blobs before persistence or training export.
 2. **Non-Destructive Migrations:** Preserve backward compatibility across SQLite WAL upgrades for older `OpenFriday` clients.
-3. **Audit Before Training:** Exported `telemetry_verified.jsonl` must pass `friday-loop-train` decontamination and `verify.py dataset-audit` before entering `data/processed_v2/`.
+3. **Audit Before Training:** Exported `telemetry_verified.jsonl` must pass `friday-loop-train` decontamination and `verify.py dataset-audit --dataset-dir data/processed_v1` before entering `data/processed_v1/`.
