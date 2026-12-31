@@ -112,5 +112,6 @@ Copy `.env.example` to `.env` to override `OPENFRIDAY_DIR` or `FRIDAY_METRICS_DI
 
 ### Notes
 
-* **Status (`v0.3.0`, 2026-12-29):** License updated to `MITNC-1.0`; `.venv/bin/pytest -q tests/` verified **`11 passed, 1 warning in 1.04s`**. Follow-up checks: live cloud deployment (`fly deploy` token) and verifying exported `telemetry_verified.jsonl` passes `friday-loop-train/scripts/data/build_stage3_shards.py` + `12-gram` / perceptual decontamination + PII scrubbing audit before entering Stage 3 SFT.
-* **Reasoning tokens = 0:** `llama-server`'s `/completion` endpoint does not report `reasoning_tokens` separately, and the harness pre-closes `<think></think>` on fast tool-use prompts—so `Reasoning` will show `0` unless thinking mode is enabled and emitted in `<think>...</think>` blocks.
+* **Verification:** Run `.venv/bin/python scripts/verify.py all` (runs doc-link & `FEATURE_MAP.md` checks, comment-ban audit, and `.venv/bin/pytest -q tests/`).
+* **Training Export Hygiene:** Any exported `telemetry_verified.jsonl` must pass `friday-loop-train`'s `rust_dataprep` 12-gram/perceptual decontamination, PII audit, and `scripts/verify.py dataset-audit --dataset-dir data/processed_v2` before entering `processed_v2` SFT.
+* **Agent & Feature Docs:** [AGENTS.md](AGENTS.md) · [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md).
